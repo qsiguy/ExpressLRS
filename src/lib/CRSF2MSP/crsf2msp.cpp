@@ -12,6 +12,12 @@ void CROSSFIRE2MSP::reset()
 
 void CROSSFIRE2MSP::parse(const uint8_t *data, const std::function<void(uint8_t *, uint32_t)> &processMSP)
 {
+    // The frame must at least contain the extended header and the MSP status byte
+    if (data[CRSF_FRAME_PAYLOAD_LEN_IDX] < CRSF_EXT_FRAME_PAYLOAD_LEN_SIZE_OFFSET)
+    {
+        reset();
+        return;
+    }
     const uint8_t CRSFpayloadLen = data[CRSF_FRAME_PAYLOAD_LEN_IDX] - CRSF_EXT_FRAME_PAYLOAD_LEN_SIZE_OFFSET;
     const bool error = isError(data);
     const bool newFrame = isNewFrame(data);
@@ -20,22 +26,54 @@ void CROSSFIRE2MSP::parse(const uint8_t *data, const std::function<void(uint8_t 
     const bool seqError = SeqNumberNext != seqNumber;
     seqNumberPrev = seqNumber;
 
-    if ((!newFrame && seqError) || error)
+    // An error status on a NEW frame is the FC's MSP error reply (unsupported
+    // command etc.) and must be delivered as '$M!'/'$X!' -- dropping it starves
+    // the client of the answer and reads as a dead command. Mid-frame errors
+    // still abort: the stream state is unknown.
+    if (!newFrame && (seqError || error))
     {
         reset();
         return;
     }
 
+    if (!newFrame && MSPvers == MSP_FRAME_UNKNOWN)
+    {
+        // continuation chunk but no frame in progress (e.g. after an error reset)
+        return;
+    }
+
     if (newFrame) // If it's a new frame then out a header on first
     {
+        // getVersion() reads the first payload byte to detect V1 JUMBO
+        if (CRSFpayloadLen < 1)
+        {
+            reset();
+            return;
+        }
         idx = 3; // skip the header start wiring at offset 3.
         MSPvers = getVersion(data);
+        // The payload length is read from the MSP header: V1 [len], V1 JUMBO [0xff][cmd][len lo][len hi], V2 [flags][func lo][func hi][len lo][len hi]
+        const uint8_t minHeaderLen = MSPvers == MSP_FRAME_V2 ? 5 : MSPvers == MSP_FRAME_V1_JUMBO ? 4 : 1;
+        if (CRSFpayloadLen < minHeaderLen)
+        {
+            reset();
+            return;
+        }
         src = data[CRSF_MSP_SRC_OFFSET];
         dest = data[CRSF_MSP_DEST_OFFSET];
         outBuffer[0] = '$';
         outBuffer[1] = (MSPvers == MSP_FRAME_V1 || MSPvers == MSP_FRAME_V1_JUMBO) ? 'M' : 'X';
         outBuffer[2] = getHeaderDir(data);
+        if (error && outBuffer[2] == '>')
+        {
+            outBuffer[2] = '!';
+        }
         pktLen = getFrameLen(data, MSPvers);
+        if (pktLen > sizeof(outBuffer) - 4) // 3 header bytes + 1 checksum byte must also fit
+        {
+            reset();
+            return;
+        }
     }
 
     // process the chunk of MSP frame
@@ -44,6 +82,12 @@ void CROSSFIRE2MSP::parse(const uint8_t *data, const std::function<void(uint8_t 
     // the solution is to use the minimum of the two lengths
     const uint32_t frameLen = pktLen - (idx - 3);
     const uint32_t minLen = frameLen < CRSFpayloadLen ? frameLen : CRSFpayloadLen;
+    // unreachable while the pktLen bound above holds; kept as a memcpy backstop
+    if (idx >= sizeof(outBuffer) || minLen > sizeof(outBuffer) - idx - 1)
+    {
+        reset();
+        return;
+    }
     memcpy(&outBuffer[idx], &data[CRSF_MSP_FRAME_OFFSET], minLen); // chunk of MSP data
     idx += minLen;
 

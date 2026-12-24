@@ -37,6 +37,24 @@ const HARDWARE_SCHEMA = [
             },
         ]
     },
+    {
+        title: 'Serial3 Pins', rows: [
+            {
+                id: 'serial2_rx',
+                label: 'RX pin',
+                type: 'uint',
+                icon: 'input',
+                desc: 'Serial3 RX - ESP32 and ESP32-S3 targets only (not ESP32-C3)'
+            },
+            {
+                id: 'serial2_tx',
+                label: 'TX pin',
+                type: 'uint',
+                icon: 'output',
+                desc: 'Serial3 TX - ESP32 and ESP32-S3 targets only (not ESP32-C3)'
+            },
+        ]
+    },
     /* /FEATURE: NOT IS_8285 */
 
     {
@@ -47,7 +65,7 @@ const HARDWARE_SCHEMA = [
                 label: 'BUSY pin',
                 type: 'uint',
                 icon: 'input',
-                desc: 'GPIO Input connected to SX128x busy pin'
+                desc: 'GPIO Input connected to transceiver busy pin'
             },
             /* /FEATURE: NOT HAS_SX127X */
             /* FEATURE: HAS_SX127X */
@@ -56,7 +74,7 @@ const HARDWARE_SCHEMA = [
                 label: 'DIO0 pin',
                 type: 'uint',
                 icon: 'input',
-                desc: 'Interrupt pin for SX127x'
+                desc: 'Interrupt pin from transceiver'
             },
             /* /FEATURE: HAS_SX127X */
             /* FEATURE: NOT HAS_SX127X */
@@ -65,7 +83,7 @@ const HARDWARE_SCHEMA = [
                 label: 'DIO1 pin',
                 type: 'uint',
                 icon: 'input',
-                desc: 'Interrupt pin for SX128x/LR1121'
+                desc: 'Interrupt pin from transceiver'
             },
             /* /FEATURE: NOT HAS_SX127X */
             {
@@ -73,35 +91,35 @@ const HARDWARE_SCHEMA = [
                 label: 'MISO pin',
                 type: 'uint',
                 icon: 'input',
-                desc: 'MISO connected to (possibly) multiple SX1280/127x'
+                desc: 'MISO connected to (possibly) multiple transceiver'
             },
             {
                 id: 'radio_mosi',
                 label: 'MOSI pin',
                 type: 'uint',
                 icon: 'output',
-                desc: 'MOSI connected to (possibly) multiple SX1280/127x'
+                desc: 'MOSI connected to (possibly) multiple transceiver'
             },
             {
                 id: 'radio_nss',
                 label: 'NSS pin',
                 type: 'uint',
                 icon: 'output',
-                desc: 'Chip select pin for first SX1280/127x'
+                desc: 'Chip select pin for first transceiver'
             },
             {
                 id: 'radio_rst',
                 label: 'RST pin',
                 type: 'uint',
                 icon: 'output',
-                desc: 'Reset pin connected to (possibly) multiple SX1280/127x'
+                desc: 'Reset pin connected to (possibly) multiple transceiver'
             },
             {
                 id: 'radio_sck',
                 label: 'SCK pin',
                 type: 'uint',
                 icon: 'output',
-                desc: 'Clock pin connected to (possibly) multiple SX1280/127x'
+                desc: 'Clock pin connected to (possibly) multiple transceiver'
             },
             /* FEATURE: NOT IS_8285 */
             /* FEATURE: NOT HAS_SX127X */
@@ -110,7 +128,7 @@ const HARDWARE_SCHEMA = [
                 label: 'BUSY_2 pin',
                 type: 'uint',
                 icon: 'input',
-                desc: 'Busy pin for second SX1280'
+                desc: 'Busy pin for second transceiver'
             },
             /* /FEATURE: NOT HAS_SX127X */
             /* FEATURE: HAS_SX127X */
@@ -119,7 +137,7 @@ const HARDWARE_SCHEMA = [
                 label: 'DIO0_2 pin',
                 type: 'uint',
                 icon: 'input',
-                desc: 'Interrupt pin for second SX127x'
+                desc: 'Interrupt pin for second transceiver'
             },
             /* /FEATURE: HAS_SX127X */
             /* FEATURE: NOT HAS_SX127X */
@@ -128,7 +146,7 @@ const HARDWARE_SCHEMA = [
                 label: 'DIO1_2 pin',
                 type: 'uint',
                 icon: 'input',
-                desc: 'Interrupt pin for second SX1280'
+                desc: 'Interrupt pin for second transceiver'
             },
             /* /FEATURE: NOT HAS_SX127X */
             {
@@ -136,14 +154,14 @@ const HARDWARE_SCHEMA = [
                 label: 'NSS_2 pin',
                 type: 'uint',
                 icon: 'output',
-                desc: 'Chip select pin for second SX1280'
+                desc: 'Chip select pin for second transceiver'
             },
             {
                 id: 'radio_rst_2',
                 label: 'RST_2 pin',
                 type: 'uint',
                 icon: 'output',
-                desc: 'Reset pin connected to second SX1280/127x'
+                desc: 'Reset pin connected to second transceiver'
             },
             /* /FEATURE: NOT IS_8285 */
             /* FEATURE: NOT HAS_SX127X */
@@ -173,7 +191,57 @@ const HARDWARE_SCHEMA = [
                 icon: null,
                 desc: 'Comma-separated list of 8 values used for setting the LR1121 RF switch controls'
             },
+            {
+                id: 'radio_tcxo',
+                label: 'LR1121 TCXO voltage select',
+                type: 'select',
+                options: [
+                    {value: -1, label: 'External'},
+                    {value: 0, label: '1.6V'}, {value: 1, label: '1.7V'}, {value: 2, label: '1.8V'},
+                    {value: 3, label: '2.2V'}, {value: 4, label: '2.4V'}, {value: 5, label: '2.7V'},
+                    {value: 6, label: '3.0V'}, {value: 7, label: '3.3V'}
+                ],
+                desc: 'Specify the voltage on the VTCXO pin. External, means the TCXO is externally powered'
+            },
+            {
+                id: 'radio_tcxo_delay',
+                label: 'LR1121 TCXO start time',
+                type: 'uint',
+                size: 11,
+                icon: null,
+                desc: 'How long (in 30.52us steps) for the TCXO to stabilize'
+            },
             /* /FEATURE: HAS_LR1121 */
+            /* FEATURE: HAS_LR2021 */
+            {
+                id: 'radio_rfsw_ctrl',
+                label: 'LR2021 RF Switch Controls',
+                type: 'array',
+                size: 40,
+                icon: null,
+                desc: 'Comma-separated list of 7 values used for setting the LR2021 RF switch controls'
+            },
+            {
+                id: 'radio_tcxo',
+                label: 'LR2021 TCXO voltage select',
+                type: 'select',
+                options: [
+                    {value: -1, label: 'External'},
+                    {value: 0, label: '1.6V'}, {value: 1, label: '1.7V'}, {value: 2, label: '1.8V'},
+                    {value: 3, label: '2.2V'}, {value: 4, label: '2.4V'}, {value: 5, label: '2.7V'},
+                    {value: 6, label: '3.0V'}, {value: 7, label: '3.3V'}
+                ],
+                desc: 'Specify the voltage on the VTCXO pin. External, means the TCXO is externally powered'
+            },
+            {
+                id: 'radio_tcxo_delay',
+                label: 'LR2021 TCXO start time',
+                type: 'uint',
+                size: 11,
+                icon: null,
+                desc: 'How long (in ticks) for the TCXO to stabilize'
+            },
+            /* /FEATURE: HAS_LR2021 */
         ]
     },
 
@@ -300,7 +368,7 @@ const HARDWARE_SCHEMA = [
                 size: 40,
                 desc: 'Comma-separated list of values that set the power output (if using a DAC then these set the Semtech power output)'
             },
-            /* FEATURE: HAS_LR1121 */
+            /* FEATURE: HAS_DUAL_BAND */
             {
                 id: 'power_values_dual',
                 label: 'Dual Power Value(s)',
@@ -308,7 +376,7 @@ const HARDWARE_SCHEMA = [
                 size: 40,
                 desc: 'Comma-separated list of values that set the higher frequency power output of a dual band Tx/Rx'
             },
-            /* /FEATURE: HAS_LR1121 */
+            /* /FEATURE: HAS_DUAL_BAND */
             {
                 id: 'power_lna_gain',
                 label: 'PA LNA Gain',
@@ -533,7 +601,8 @@ const HARDWARE_SCHEMA = [
                     {value: 0, label: 'None'},
                     {value: 1, label: 'I2C OLED (SSD1306 128x64)'},
                     {value: 2, label: 'SPI OLED (SSD1306 128x64)'},
-                    {value: 4, label: 'SPI TFT (ST7735 160x80)'}
+                    {value: 4, label: 'SPI TFT (ST7735 160x80)'},
+                    {value: 5, label: 'SPI TFT (ST7735S 160x80)'}
                 ], desc: 'Type of display connected'
             },
             {
@@ -684,6 +753,13 @@ const HARDWARE_SCHEMA = [
                 desc: 'If the fan is controlled by PWM'
             },
             {
+                id: 'misc_fan_pwm_freq',
+                label: 'Fan PWM frequency',
+                type: 'uint',
+                size: 5,
+                desc: 'PWM frequency in Hz (default 25000 for 4-wire fans). Use 200-1000 for 2/3-wire fans that have their supply switched by the PWM pin'
+            },
+            {
                 id: 'misc_fan_speeds',
                 label: 'Fan PWM output values',
                 type: 'array',
@@ -732,12 +808,28 @@ const HARDWARE_SCHEMA = [
                 desc: 'Comma-separated list of pins used for PWM (and other I/O features)'
             },
             {
+                id: 'pwm_output_drive',
+                label: 'PWM output drive',
+                type: 'array',
+                size: 40,
+                icon: 'pwm',
+                desc: 'Comma-separated list with one value per PWM pin, in the same order, for how the pin drives its output. 0 = directly. 1 = through a low-side N-channel MOSFET: servo and DShot signals are inverted, 10kHz duty and On/Off are not. 2 = inverted in every mode, the pin is held high while the output is off.'
+            },
+            {
+                id: 'pwm_failsafe',
+                label: 'PWM failsafe defaults',
+                type: 'array',
+                size: 80,
+                icon: null,
+                desc: 'Comma-separated list of default failsafe positions in microseconds (476-2523), one per PWM pin. Outputs without an entry default to 1500, or 880 for output 3'
+            },
+            {
                 id: 'pwm_out_only',
                 label: 'PWM pins are output-only',
                 type: 'checkbox',
                 icon: null,
                 desc: 'Enable this when the PWM pins are behind output-only buffers such as Schmitt triggers. Input or bidirectional functions like Serial and I2C will be disabled on PWM pins.'
-            },
+            }
         ]
     },
 

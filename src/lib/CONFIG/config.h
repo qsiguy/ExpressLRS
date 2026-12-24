@@ -171,7 +171,6 @@ public:
     void SetLinkMode(uint8_t linkMode);
     void SetModelMatch(bool modelMatch);
     void SetDefaults(bool commit);
-    void SetStorageProvider(ELRS_EEPROM *eeprom);
     void SetVtxBand(uint8_t vtxBand);
     void SetVtxChannel(uint8_t vtxChannel);
     void SetVtxPower(uint8_t vtxPower);
@@ -193,19 +192,18 @@ public:
     bool SetModelId(uint8_t modelId);
 
 private:
-#if !defined(PLATFORM_ESP32)
-    void UpgradeEepromV5ToV6();
-    void UpgradeEepromV6ToV7();
-    void UpgradeEepromV7ToV8();
-#endif
 
     tx_config_t m_config;
-    ELRS_EEPROM *m_eeprom;
     uint32_t     m_modified;
     model_config_t *m_model;
     uint8_t     m_modelId;
 #if defined(PLATFORM_ESP32)
     nvs_handle  handle;
+#else
+    ELRS_EEPROM m_eeprom;
+    void UpgradeEepromV5ToV6();
+    void UpgradeEepromV6ToV7();
+    void UpgradeEepromV7ToV8();
 #endif
 };
 
@@ -230,21 +228,25 @@ typedef union {
         uint32_t failsafe:11,    // us output during failsafe +476 (e.g. 1024 here would be 1500us)
                  inputChannel:4, // 0-based input channel
                  inverted:1,     // invert channel output
-                 mode:4,         // Output mode (eServoOutputMode)
+                 mode:4,         // Output mode (eServoOutputMode), low 4 bits, use getMode()/setMode()
                  stretched:1,    // expand the channel input to 500us - 2500us
                  narrow:1,       // Narrow output mode (half pulse width)
                  failsafeMode:2, // failsafe output mode (eServoOutputFailsafeMode)
-                 unused:8;       // FUTURE: When someone complains "everyone" uses inverted polarity PWM or something :/
+                 modeHigh:1,     // Output mode bit 4, for modes from 16 on (0 in older configs)
+                 unused:7;       // FUTURE: When someone complains "everyone" uses inverted polarity PWM or something :/
     } val;
     uint32_t raw;
+
+    eServoOutputMode getMode() const { return (eServoOutputMode)(val.mode | (val.modeHigh << 4)); }
+    void setMode(uint8_t mode) { val.mode = mode & 0x0F; val.modeHigh = mode >> 4; }
 } rx_config_pwm_t;
 
 typedef struct __attribute__((packed)) {
     uint32_t    version;
     uint8_t     uid[UID_LEN];
     uint8_t     unused_padding;
-    uint8_t     serial1Protocol:4,  // secondary serial protocol
-                serial1Protocol_unused:4;
+    uint8_t     serial1Protocol:4,  // secondary serial protocol (Serial2)
+                serial2Protocol:4;  // tertiary serial protocol (Serial3), 0 (off) in older configs
     uint32_t    flash_discriminator;
     struct __attribute__((packed)) {
         uint16_t    scale;          // FUTURE: Override compiled vbat scale
@@ -252,7 +254,7 @@ typedef struct __attribute__((packed)) {
     } vbat;
     uint8_t     bindStorage:2,     // rx_config_bindstorage_t
                 power:4,
-                antennaMode:2;      // 0=0, 1=1, 2=Diversity
+                antennaMode:2;      // 0=Antenna 1, 1=Antenna 2, 2=Diversity
     uint8_t     powerOnCounter:2,
                 forceTlmOff:1,
                 rateInitialIdx:5;   // Rate to start rateCycling at on boot
@@ -298,6 +300,9 @@ public:
 #if defined(PLATFORM_ESP32)
     eSerial1Protocol GetSerial1Protocol() const { return (eSerial1Protocol)m_config.serial1Protocol; }
 #endif
+#if defined(HAS_SERIAL3)
+    eSerial1Protocol GetSerial2Protocol() const { return (eSerial1Protocol)m_config.serial2Protocol; }
+#endif
     uint8_t GetTeamraceChannel() const { return m_config.teamraceChannel; }
     uint8_t GetTeamracePosition() const { return m_config.teamracePosition; }
     eFailsafeMode GetFailsafeMode() const { return (eFailsafeMode)m_config.failsafeMode; }
@@ -323,6 +328,9 @@ public:
 #if defined(PLATFORM_ESP32)
     void SetSerial1Protocol(eSerial1Protocol serial1Protocol);
 #endif
+#if defined(HAS_SERIAL3)
+    void SetSerial2Protocol(eSerial1Protocol serial2Protocol);
+#endif
     void SetTeamraceChannel(uint8_t teamraceChannel);
     void SetTeamracePosition(uint8_t teamracePosition);
     void SetFailsafeMode(eFailsafeMode failsafeMode);
@@ -346,5 +354,11 @@ private:
 };
 
 extern RxConfig config;
+
+/**
+ * @brief True if the primary Serial uses this output pin whatever the outputs are set to, so no
+ * other serial port can use it: the target's own Serial pins, and in debug builds both UART0 pins
+ */
+bool isPrimarySerialPin(int8_t pin);
 
 #endif

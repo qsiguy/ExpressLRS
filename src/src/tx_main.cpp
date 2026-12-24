@@ -16,15 +16,18 @@
 #include "devButton.h"
 #include "devVTX.h"
 #if defined(PLATFORM_ESP32)
-#include "devScreen.h"
 #include "devBLE.h"
+#include "devBackpack.h"
+#if !defined(PLATFORM_ESP32_C3)
+#include "devScreen.h"
 #include "devGsensor.h"
 #include "devThermal.h"
 #include "devPDET.h"
-#include "devBackpack.h"
+#endif
 #else
 // Fake functions for 8285
 void checkBackpackUpdate() {}
+void feedUSB(const uint8_t *, const uint16_t) {}
 void sendCRSFTelemetryToBackpack(uint8_t *) {}
 void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 #endif
@@ -42,7 +45,6 @@ void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 
 /// define some libs to use ///
 MSP msp;
-ELRS_EEPROM eeprom;
 TxConfig config;
 Stream *TxUSB;
 
@@ -79,6 +81,18 @@ static bool commitInProgress = false;
 LQCALC<100> LqTQly;
 
 volatile bool busyTransmitting;
+#if defined(Regulatory_Domain_EU_CE_2400)
+// Set when LBT skips sending a packet, until its deferred TXdone has run. Only the main loop runs it.
+static volatile bool lbtTxDonePending;
+static void LbtSkippedTxDone()
+{
+  if (lbtTxDonePending)
+  {
+    lbtTxDonePending = false;
+    Radio.TXdoneCallback();
+  }
+}
+#endif
 static volatile bool ModelUpdatePending;
 
 uint8_t MSPDataPackage[5];
@@ -106,8 +120,8 @@ device_affinity_t ui_devices[] = {
   {&WIFI_device, 0},
   {&Button_device, 0},
 #if defined(PLATFORM_ESP32)
-  {&Backpack_device, 0},
   {&BLE_device, 0},
+  {&Backpack_device, 0},
 #if !defined(PLATFORM_ESP32_C3)
   {&Screen_device, 0},
   {&Gsensor_device, 0},
@@ -401,7 +415,8 @@ void ICACHE_RAM_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
   syncPtr->fhssIndex = FHSSgetCurrIndex();
   syncPtr->nonce = OtaNonce;
   syncPtr->rfRateEnum = get_elrs_airRateConfig(Index)->enum_rate;
-  syncPtr->switchEncMode = SwitchEncMode;
+  syncPtr->switchEncMode = SwitchEncMode & 1;
+  syncPtr->switchEncMode12 = SwitchEncMode >> 1;
   syncPtr->newTlmRatio = newTlmRatio - TLM_RATIO_NO_TLM;
   syncPtr->geminiMode = inGeminiMode();
   syncPtr->otaProtocol = config.GetLinkMode();
@@ -437,13 +452,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   bool invertIQ = InBindingMode || (UID[5] & 0x01);
   OtaSwitchMode_e newSwitchMode = (OtaSwitchMode_e)config.GetSwitchMode();
 
-  bool subGHz = FHSSconfig->freq_center < 1000000000;
-#if defined(RADIO_LR1121)
-  if (FHSSuseDualBand && subGHz)
-  {
-      subGHz = FHSSconfigDualBand->freq_center < 1000000000;
-  }
-#endif
+  const bool subGHz = RadioBandMod::isB900(ModParams->radio_type);
 
   if ((ModParams == ExpressLRS_currAirRate_Modparams)
     && (RFperf == ExpressLRS_currAirRate_RFperfParams)
@@ -459,7 +468,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
 #endif
   hwTimer::updateInterval(interval);
 
-#if defined(RADIO_LR1121)
+#if defined(RADIO_LR1121) || defined(RADIO_LR2021)
   FHSSusePrimaryFreqBand = !RadioBandMod::isB2G4(ModParams->radio_type);
   FHSSuseDualBand = RadioBandMod::isBDUAL(ModParams->radio_type);
 #endif
@@ -468,18 +477,24 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
                ModParams->PreambleLen, invertIQ, ModParams->PayloadLength
 #if defined(RADIO_SX128X)
                , OtaGetUidSeed(), OtaCrcInitializer, ModParams->radio_type
-#endif
-#if defined(RADIO_LR1121)
+#elif defined(RADIO_LR1121) || defined(RADIO_LR2021)
                , ModParams->radio_type, (uint8_t)UID[5], (uint8_t)UID[4]
+#if defined(RADIO_LR2021)
+               ,OtaGetUidSeed(), OtaCrcInitializer
+#endif
 #endif
                );
 
-#if defined(RADIO_LR1121)
+#if defined(RADIO_LR1121) || defined(RADIO_LR2021)
   if (FHSSuseDualBand)
   {
     Radio.Config(ModParams->bw2, ModParams->sf2, ModParams->cr2, FHSSgetInitialGeminiFreq(),
                 ModParams->PreambleLen2, invertIQ, ModParams->PayloadLength,
-                ModParams->radio_type, (uint8_t)UID[5], (uint8_t)UID[4], SX12XX_Radio_2);
+                ModParams->radio_type, (uint8_t)UID[5], (uint8_t)UID[4],
+#if defined(RADIO_LR2021)
+                OtaGetUidSeed(), OtaCrcInitializer,
+#endif
+                SX12XX_Radio_2);
   }
 #endif
 
@@ -634,7 +649,8 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   {
     // No packet will be sent due to LBT.
     // Defer TXdoneCallback() to prepare for TLM when the IRQ is normally triggered.
-    deferExecutionMicros(ExpressLRS_currAirRate_RFperfParams->TOA, Radio.TXdoneCallback);
+    lbtTxDonePending = true;
+    deferExecutionMicros(ExpressLRS_currAirRate_RFperfParams->TOA, LbtSkippedTxDone);
   }
   else
 #endif
@@ -800,6 +816,26 @@ static void ConfigChangeCommit()
   devicesTriggerEvent(changes);
 }
 
+/***
+ * @brief Wait for the packet in flight to finish. When LBT blocks a packet, its TXdone is
+ * deferred to the main loop, so if the main loop is the caller, run that TXdone here instead
+ * or busyTransmitting never clears. Other callers (devices on core 0) just wait for the loop.
+ */
+static void WaitForTransmitComplete()
+{
+  while (busyTransmitting)
+  {
+#if defined(Regulatory_Domain_EU_CE_2400)
+#if defined(PLATFORM_ESP32)
+    if (xPortGetCoreID() == ARDUINO_RUNNING_CORE)
+#endif
+    {
+      LbtSkippedTxDone();
+    }
+#endif
+  }
+}
+
 static void CheckConfigChangePending()
 {
   if (config.IsModified() || ModelUpdatePending)
@@ -809,7 +845,7 @@ static void CheckConfigChangePending()
       return;
 
     // wait until no longer transmitting
-    while (busyTransmitting);
+    WaitForTransmitComplete();
     // Set the commitInProgress flag to prevent any other RF SPI traffic during the commit from RX or scheduled TX
     commitInProgress = true;
     // If telemetry expected in the next interval, the radio was in RX mode
@@ -963,36 +999,6 @@ static void CheckReadyToSend()
   }
 }
 
-void OnPowerGetCalibration(mspPacket_t *packet)
-{
-  uint8_t index = packet->readByte();
-  UNUSED(index);
-  int8_t values[PWR_COUNT] = {0};
-  POWERMGNT::GetPowerCaliValues(values, PWR_COUNT);
-  DBGLN("power get calibration value %d",  values[index]);
-}
-
-void OnPowerSetCalibration(mspPacket_t *packet)
-{
-  uint8_t index = packet->readByte();
-  int8_t value = packet->readByte();
-
-  if((index < 0) || (index >= PWR_COUNT))
-  {
-    DBGLN("calibration error index %d out of range", index);
-    return;
-  }
-  hwTimer::stop();
-  delay(20);
-
-  int8_t values[PWR_COUNT] = {0};
-  POWERMGNT::GetPowerCaliValues(values, PWR_COUNT);
-  values[index] = value;
-  POWERMGNT::SetPowerCaliValues(values, PWR_COUNT);
-  DBGLN("power calibration done %d, %d", index, value);
-  hwTimer::resume();
-}
-
 void SendUIDOverMSP()
 {
   MSPDataPackage[0] = MSP_ELRS_BIND;
@@ -1009,7 +1015,7 @@ static void EnterBindingMode()
 
   // Disable the TX timer and wait for any TX to complete
   hwTimer::stop();
-  while (busyTransmitting);
+  WaitForTransmitComplete();
 
   // Queue up sending the Master UID as MSP packets
   SendUIDOverMSP();
@@ -1057,25 +1063,7 @@ void ProcessMSPPacket(uint32_t now, mspPacket_t *packet)
 {
 #if defined(PLATFORM_ESP32)
   // Inspect packet for ELRS specific opcodes
-  if (packet->function == MSP_ELRS_FUNC)
-  {
-    uint8_t opcode = packet->readByte();
-
-    CHECK_PACKET_PARSING();
-
-    switch (opcode)
-    {
-    case MSP_ELRS_POWER_CALI_GET:
-      OnPowerGetCalibration(packet);
-      break;
-    case MSP_ELRS_POWER_CALI_SET:
-      OnPowerSetCalibration(packet);
-      break;
-    default:
-      break;
-    }
-  }
-  else if (packet->function == MSP_SET_VTX_CONFIG)
+  if (packet->function == MSP_SET_VTX_CONFIG)
   {
     if (packet->payload[0] < 48) // Standard 48 channel VTx table size e.g. A, B, E, F, R, L
     {
@@ -1100,9 +1088,9 @@ void ProcessMSPPacket(uint32_t now, mspPacket_t *packet)
 #endif
 }
 
-void ParseMSPData(uint8_t *buf, uint8_t size)
+static void ParseMSPData(const uint8_t *buf, uint16_t size)
 {
-  for (uint8_t i = 0; i < size; ++i)
+  for (uint16_t i = 0; i < size; ++i)
   {
     if (msp.processReceivedByte(buf[i]))
     {
@@ -1136,7 +1124,8 @@ static void HandleUARTin()
     if (size > 0)
     {
       uint8_t buf[size];
-      TxUSB->readBytes(buf, size);
+      size = TxUSB->readBytes(buf, size);
+      if (connectionState != connected) feedUSB(buf, size);
       apInputBuffer.lock();
       apInputBuffer.pushBytes(buf, size);
       apInputBuffer.unlock();
@@ -1151,7 +1140,8 @@ static void HandleUARTin()
   if (size > 0)
   {
     uint8_t buf[size];
-    TxUSB->readBytes(buf, size);
+    size = TxUSB->readBytes(buf, size);
+    if (connectionState > MODE_STATES) feedUSB(buf, size);
 
     // If the data is MAVLink, then auto change LinkMode and start the radio link
     // since the user might be operating the module as a standalone unit without a handset.
@@ -1172,6 +1162,13 @@ static void HandleUARTin()
     else
     {
       crsfParser.processBytes(&usbConnector, buf, size);
+    }
+
+    // Modules with the backpack on UART0 share it with USB, so the backpack's replies
+    // (version, head tracking, VTX config) arrive here and never reach the read below
+    if (TxUSB == BackpackOrLogStrm)
+    {
+      ParseMSPData(buf, size);
     }
   }
 
@@ -1248,7 +1245,7 @@ static void setupSerial()
   }
   else if (GPIO_PIN_DEBUG_RX != UNDEF_PIN && GPIO_PIN_DEBUG_TX != UNDEF_PIN)
   {
-    serialPort = new HardwareSerial(2);
+    serialPort = new HardwareSerial(1);
     ((HardwareSerial *)serialPort)->begin(BACKPACK_LOGGING_BAUD, SERIAL_8N1, GPIO_PIN_DEBUG_RX, GPIO_PIN_DEBUG_TX);
   }
   else
@@ -1277,7 +1274,7 @@ static void setupSerial()
 #elif defined(PLATFORM_ESP32) && !defined(PLATFORM_ESP32_C3)
   if (GPIO_PIN_DEBUG_RX == U0RXD_GPIO_NUM && GPIO_PIN_DEBUG_TX == U0TXD_GPIO_NUM)
   {
-    // The backpack or Airpoirt is already assigned on UART0 (pins 3, 1)
+    // The backpack or Airport is already assigned on UART0 (pins 3, 1)
     // This is also USB on modules that use DIPs
     // Set TxUSB to BackpackOrLogStrm so that data goes to the same place
     TxUSB = BackpackOrLogStrm;
@@ -1290,9 +1287,23 @@ static void setupSerial()
   else
   {
     // The backpack is on a separate UART to UART0
-    // Set TxUSB to UART0 default pins so that we can access TxUSB and BackpackOrLogStrm independantly
-    TxUSB = new HardwareSerial(1);
+    // Set TxUSB to UART0 default pins so that we can access TxUSB and BackpackOrLogStrm independently
+    TxUSB = new HardwareSerial(2);
     ((HardwareSerial *)TxUSB)->begin(firmwareOptions.uart_baud, SERIAL_8N1, U0RXD_GPIO_NUM, U0TXD_GPIO_NUM);
+  }
+#elif defined(PLATFORM_ESP8266)
+  // ESP8266 has a single hardware UART (UART0). In AirPort mode there is no
+  // CRSF handset (devHandset skips it), so dedicate UART0 to the transparent
+  // AirPort serial. Leaving TxUSB as a NullStream here is why AirPort passes
+  // zero bytes on an ESP8266 TX target.
+  if (firmwareOptions.is_airport)
+  {
+    Serial.begin(firmwareOptions.uart_baud);
+    TxUSB = &Serial;
+  }
+  else
+  {
+    TxUSB = new NullStream();
   }
 #else
   TxUSB = new NullStream();
@@ -1422,16 +1433,17 @@ void setup()
     Radio.RXdoneCallback = &RXdoneISR;
     Radio.TXdoneCallback = &TXdoneISR;
 
-    crsfTransmitter.begin();
-    crsfRouter.addConnector(&otaConnector);
-    crsfRouter.addEndpoint(&crsfTransmitter);
-    crsfRouter.addConnector(&usbConnector);
-    // When a CRSF handset is detected, it will add itself to the router
+    if (!firmwareOptions.is_airport)
+    {
+      crsfTransmitter.begin();
+      crsfRouter.addConnector(&otaConnector);
+      crsfRouter.addEndpoint(&crsfTransmitter);
+      crsfRouter.addConnector(&usbConnector);
 
-    handset->registerCallbacks(UARTconnected, firmwareOptions.is_airport ? nullptr : UARTdisconnected);
+      // When a CRSF handset is detected, it will add itself to the router
+      handset->registerCallbacks(UARTconnected, firmwareOptions.is_airport ? nullptr : UARTdisconnected);
+    }
 
-    eeprom.Begin(); // Init the eeprom
-    config.SetStorageProvider(&eeprom); // Pass pointer to the Config class for access to storage
     config.Load(); // Load the stored values from eeprom
 
     Radio.currFreq = FHSSgetInitialFreq(); //set frequency first or an error will occur!!!
@@ -1444,7 +1456,16 @@ void setup()
     #else
     if (GPIO_PIN_SCK != UNDEF_PIN)
     {
-      init_success = Radio.Begin(FHSSgetMinimumFreq(), FHSSgetMaximumFreq());
+#if defined(RADIO_SX127X)
+        //Radio.currSyncWord = UID[3];
+        init_success = Radio.Begin();
+#elif defined(RADIO_SX128X)
+        init_success = Radio.Begin();
+#elif defined(RADIO_LR1121)
+        init_success = Radio.Begin(FHSSgetMinimumFreq(), FHSSgetMaximumFreq());
+#elif defined(RADIO_LR2021)
+        init_success = Radio.Begin(FHSSconfig->freq_center, FHSSconfigDualBand->freq_center);
+#endif
     }
     else
     {
@@ -1531,11 +1552,15 @@ void loop()
   CheckConfigChangePending();
   DynamicPower_Update(now);
   VtxPitmodeSwitchUpdate();
-  checkSendLinkStatsToHandset(now);
 
-  if (DataDlReceiver.HasFinishedData())
+  if (!firmwareOptions.is_airport)
   {
-      if (CRSFinBuffer[0] == CRSF_ADDRESS_USB)
+    checkSendLinkStatsToHandset(now);
+    if (DataDlReceiver.HasFinishedData())
+    {
+      // the length byte comes off the air, drop data that would not be inside CRSFinBuffer
+      const bool validLength = crsfFrameFitsBuffer(CRSFinBuffer, sizeof(CRSFinBuffer));
+      if (validLength && CRSFinBuffer[0] == CRSF_ADDRESS_USB)
       {
         if (config.GetLinkMode() == TX_MAVLINK_MODE)
         {
@@ -1551,19 +1576,23 @@ void loop()
           }
         }
       }
-      else
+      // a CRSF frame has at least a type and crc. RC channels only come from the handset, TXModuleEndpoint would
+      // take channels received from the RX (or anything sending on the downlink) as stick input
+      else if (validLength && CRSFinBuffer[CRSF_TELEMETRY_LENGTH_INDEX] >= 2
+               && ((crsf_header_t *)CRSFinBuffer)->type != CRSF_FRAMETYPE_RC_CHANNELS_PACKED)
       {
         // Send all other tlm to CRSF router
         crsfRouter.processMessage(&otaConnector, (crsf_header_t *)CRSFinBuffer);
         sendCRSFTelemetryToBackpack(CRSFinBuffer);
       }
       DataDlReceiver.Unlock();
+    }
   }
 
   // only send Uplink data when binding is not active
   if (InBindingMode)
   {
-#if defined(RADIO_LR1121)
+#if defined(RADIO_LR1121) || defined(RADIO_LR2021)
     // Send half of the bind packets on the 2.4GHz domain
     if (BindingSendCount == BindingSpamAmount / 2) {
       SetRFLinkRate(enumRatetoIndexSafe(RATE_DUALBAND_BINDING));

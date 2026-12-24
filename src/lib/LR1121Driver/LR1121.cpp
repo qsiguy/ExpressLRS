@@ -111,24 +111,37 @@ bool LR1121Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
     hal.reset();
 
     // Validate that the LR1121(s) are working.
-    if (!CheckVersion(SX12XX_Radio_1)) return false;
-    if (GPIO_PIN_NSS_2 != UNDEF_PIN)
+    if (!CheckVersion(SX12XX_Radio_1))
     {
-        if (!CheckVersion(SX12XX_Radio_2)) return false;
+        hal.end();
+        return false;
     }
-
-    hal.IsrCallback_1 = &LR1121Driver::IsrCallback_1;
-    hal.IsrCallback_2 = &LR1121Driver::IsrCallback_2;
+    if (GPIO_PIN_NSS_2 != UNDEF_PIN && !CheckVersion(SX12XX_Radio_2))
+    {
+        hal.end();
+        return false;
+    }
 
     //Clear Errors
     hal.WriteCommand(LR11XX_SYSTEM_CLEAR_ERRORS_OC, SX12XX_Radio_All); // Remove later?  Might not be required???
 
-/*
-Do not enable for dual radio TX.
-When AUTOFS is set and tlm received by only 1 of the 2 radios,  that radio will go into FS mode and the other
-into Standby mode.  After the following SPI command for tx mode, busy will go high for differing periods of time because 1 is
-transitioning from FS mode and the other from Standby mode. This causes the tx done dio of the 2 radios to occur at very different times.
-*/
+    SetMode(LR1121_MODE_STDBY_RC, SX12XX_Radio_All);
+    if (hardware_int(HARDWARE_radio_tcxo) != -1)
+    {
+        const uint8_t tcxo_volts = hardware_int(HARDWARE_radio_tcxo);
+        const uint32_t tcxo_delay = hardware_int(HARDWARE_radio_tcxo_delay);
+
+        uint8_t tcxoMode[] {tcxo_volts, (uint8_t)(tcxo_delay >> 16), (uint8_t)(tcxo_delay >> 8), (uint8_t)tcxo_delay};
+        hal.WriteCommand(LR11XX_SYSTEM_SET_TCXO_MODE_OC, tcxoMode, sizeof(tcxoMode), SX12XX_Radio_All);
+    }
+
+    /*
+     * Do not enable AUTOFS for dual radio TX.
+     * When AUTOFS is set and tlm received by only 1 of the 2 radios,  that radio will go into FS mode and the other
+     * into Standby mode.  After the following SPI command for tx mode, busy will go high for differing periods of time because 1 is
+     * transitioning from FS mode and the other from Standby mode. This causes the tx done dio of the 2 radios to occur at very different times.
+     */
+
     // 7.2.5 SetRxTxFallbackMode
     uint8_t FBbuf[1] = {LR11XX_RADIO_FALLBACK_FS};
     fallBackMode = LR1121_MODE_FS;
@@ -156,6 +169,9 @@ transitioning from FS mode and the other from Standby mode. This causes the tx d
     CalImagebuf[1] = 1 + ((maximumFrequency / 1000000 ) + 1) / 4;   // Freq2 = ceil( (fmax_mhz + 1)/4)
     hal.WriteCommand(LR11XX_SYSTEM_CALIBRATE_IMAGE_OC, CalImagebuf, sizeof(CalImagebuf), SX12XX_Radio_All);
 
+    hal.IsrCallback_1 = &LR1121Driver::IsrCallback_1;
+    hal.IsrCallback_2 = &LR1121Driver::IsrCallback_2;
+    hal.enableInterrupts();
     return true;
 }
 
@@ -648,6 +664,11 @@ void ICACHE_RAM_ATTR LR1121Driver::TXnb(uint8_t *data, const bool sendGeminiBuff
     WORD_ALIGNED_ATTR uint8_t outBuffer[32] = {0};
     const uint8_t length = PayloadLength + 3; // 3 extra zero bytes for the 24-bit timeout
     codec->encode(outBuffer, data, PayloadLength);
+
+    // Starting an FSK TX straight from continuous RX occasionally sends only the preamble then
+    // reports TX done (~1 in 900 at K1000). Going through FS first avoids it, for 16us more delay.
+    SetMode(LR1121_MODE_FS, radioNumber);
+
     if (sendGeminiBuffer)
     {
         hal.WriteCommand(LR11XX_RADIO_WRITE_BUFFER8_SET_TX, outBuffer, length, SX12XX_Radio_1);
@@ -699,6 +720,7 @@ bool ICACHE_RAM_ATTR LR1121Driver::RXnbISR(SX12XX_Radio_Number_t radioNumber)
     codec->decode(RXdataBuffer, rx_buf + 6, PayloadLength);
     if (!RXdoneCallback(SX12XX_RX_OK))
     {
+        DecodeRssiSnr(radioNumber, rx_buf);
 #if defined(DEBUG_RCVR_SIGNAL_STATS)
         rxSignalStats[radioNumber == SX12XX_Radio_1 ? 0 : 1].fail_count++;
 #endif
