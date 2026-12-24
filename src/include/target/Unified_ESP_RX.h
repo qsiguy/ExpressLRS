@@ -3,8 +3,6 @@
 #define GPIO_PIN_RCSIGNAL_TX hardware_pin(HARDWARE_serial_tx)
 #define GPIO_PIN_SERIAL1_RX hardware_pin(HARDWARE_serial1_rx)
 #define GPIO_PIN_SERIAL1_TX hardware_pin(HARDWARE_serial1_tx)
-#define GPIO_PIN_SERIAL2_RX hardware_pin(HARDWARE_serial2_rx)
-#define GPIO_PIN_SERIAL2_TX hardware_pin(HARDWARE_serial2_tx)
 
 // Radio
 #define GPIO_PIN_BUSY hardware_pin(HARDWARE_radio_busy)
@@ -78,14 +76,29 @@
 // PWM
 #define GPIO_PIN_PWM_OUTPUTS hardware_i16_array(HARDWARE_pwm_outputs)
 #define GPIO_PIN_PWM_OUTPUTS_COUNT hardware_int(HARDWARE_pwm_outputs_count)
-#define PWM_OUTPUT_DRIVE hardware_i16_array(HARDWARE_pwm_output_drive)
-#define PWM_OUTPUT_DRIVE_COUNT hardware_int(HARDWARE_pwm_output_drive_count)
-#define PWM_FAILSAFE_DEFAULTS hardware_i16_array(HARDWARE_pwm_failsafe)
-#define PWM_FAILSAFE_DEFAULTS_COUNT hardware_int(HARDWARE_pwm_failsafe_count)
 #define OPT_HAS_SERVO_OUTPUT (GPIO_PIN_PWM_OUTPUTS_COUNT > 0)
 #define OPT_PWM_OUT_ONLY hardware_flag(HARDWARE_pwm_out_only)
 
 #if defined(PLATFORM_ESP32)
+
+// SPI DEVICES
+#define GPIO_PIN_SPI_SCK hardware_pin(HARDWARE_spi_sck)
+#define GPIO_PIN_SPI_MISO hardware_pin(HARDWARE_spi_miso)
+#define GPIO_PIN_SPI_MOSI hardware_pin(HARDWARE_spi_mosi)
+
+// Gyro
+#define OPT_HAS_GYRO (hardware_int(HARDWARE_gyro_type) > 0)
+#define OPT_HAS_GYRO_MPU6050 (hardware_int(HARDWARE_gyro_type) == 1)
+#define OPT_HAS_GYRO_LSM6DXX (hardware_int(HARDWARE_gyro_type) == 2)
+#define GPIO_PIN_GYRO_NSS hardware_pin(HARDWARE_gyro_nss)
+#define GPIO_PIN_GYRO_INT hardware_pin(HARDWARE_gyro_int)
+#define OPT_HAS_GYRO_SC7U22 (hardware_int(HARDWARE_gyro_type) == 3)
+// gyro_type 4 = MPU6500 explicitly; gyro_type 1 (MPU6050) also probes for an MPU6500 first (auto-detect via WHO_AM_I)
+#define OPT_HAS_GYRO_MPU6500 (hardware_int(HARDWARE_gyro_type) == 4)
+#define OPT_PROBE_GYRO_MPU6500 (hardware_int(HARDWARE_gyro_type) == 4 || hardware_int(HARDWARE_gyro_type) == 1)
+// MPU6050/MPU6500 breakout boards share the same orientation naming
+#define OPT_GYRO_ORIENT_HR (OPT_HAS_GYRO_MPU6050 || OPT_HAS_GYRO_MPU6500)
+
 // VTX
 #define OPT_HAS_VTX_SPI (hardware_pin(HARDWARE_vtx_nss) != UNDEF_PIN)
 #define GPIO_PIN_RF_AMP_PWM hardware_pin(HARDWARE_vtx_amp_pwm)
@@ -103,7 +116,6 @@
 #define OPT_HAS_THERMAL_LM75A false
 #define GPIO_PIN_FAN_EN hardware_pin(HARDWARE_misc_fan_en)
 #define GPIO_PIN_FAN_PWM hardware_pin(HARDWARE_misc_fan_pwm)
-#define FAN_PWM_FREQ hardware_int(HARDWARE_misc_fan_pwm_freq)
 #define GPIO_PIN_FAN_TACHO hardware_pin(HARDWARE_misc_fan_tacho)
 #define GPIO_PIN_FAN_SPEEDS hardware_u16_array(HARDWARE_misc_fan_speeds)
 #define GPIO_PIN_FAN_SPEEDS_COUNT hardware_int(HARDWARE_misc_fan_speeds_count)
